@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/vm-api/:path*",
-      "destination": "https://pqc-api.YOURDOMAIN.com/:path*"
+      "destination": "https://api.replanzo.com/:path*"
     }
   ]
 }

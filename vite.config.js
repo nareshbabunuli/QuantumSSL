@@ -5,7 +5,7 @@ function isAllowedTarget(raw, fallbackOrigin) {
   try {
     const u = new URL(raw);
     if (u.origin === fallbackOrigin) return true;
-    if (u.protocol === 'https:' && u.hostname.endsWith('.trycloudflare.com')) return true;
+    if (u.protocol === 'https:' && (u.hostname.endsWith('.trycloudflare.com') || u.hostname.endsWith('.replanzo.com'))) return true;
     if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
   } catch {}
   return false;
@@ -44,7 +44,7 @@ function vmProxyPlugin(defaultTarget) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const vmTarget = (env.VITE_VM_BASE || 'https://roads-cow-justin-pearl.trycloudflare.com').replace(/\/$/, '');
+  const vmTarget = (env.VITE_VM_BASE || 'https://api.replanzo.com').replace(/\/$/, '');
 
   return {
     plugins: [react(), vmProxyPlugin(vmTarget)],

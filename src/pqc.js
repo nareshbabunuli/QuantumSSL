@@ -1,31 +1,9 @@
 export const DAILY_LIMIT = 30;
 export const GEN_STORE_KEY = 'qssl_daily_generations';
-export const DEFAULT_VM_BASE = (import.meta.env?.VITE_VM_BASE || 'https://roads-cow-justin-pearl.trycloudflare.com').replace(/\/$/, '');
-const VM_STORE_KEY = 'qssl_vm_base';
+export const VM_BASE = (import.meta.env?.VITE_VM_BASE || 'https://api.replanzo.com').replace(/\/$/, '');
 
-export function getVmBase() {
-  try {
-    const saved = localStorage.getItem(VM_STORE_KEY);
-    if (saved) return saved.replace(/\/$/, '');
-  } catch (e) {}
-  return DEFAULT_VM_BASE;
-}
-
-export function saveVmBase(url) {
-  const clean = (url || '').trim().replace(/\/$/, '');
-  try {
-    if (clean) localStorage.setItem(VM_STORE_KEY, clean);
-    else localStorage.removeItem(VM_STORE_KEY);
-  } catch (e) {}
-  return clean || DEFAULT_VM_BASE;
-}
-
-export function vmFetch(path, vmBase, ms) {
-  const target = (vmBase || getVmBase()).replace(/\/$/, '');
-  if (import.meta.env?.DEV) {
-    return fetchWithTimeout(`/vm-api${path}`, { headers: { 'x-vm-target': target } }, ms);
-  }
-  return fetchWithTimeout(`${target}${path}`, {}, ms);
+export function vmFetch(path, ms) {
+  return fetchWithTimeout(`/vm-api${path}`, {}, ms);
 }
 export const OID_MLDSA65 = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12]; /* 2.16.840.1.101.3.4.3.18 */
 export const OID_MLKEM768 = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02]; /* 2.16.840.1.101.3.4.4.2 */

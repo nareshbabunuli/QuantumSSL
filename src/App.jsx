@@ -8,8 +8,6 @@ import {
   downloadFile,
   hex,
   fetchWithTimeout,
-  getVmBase,
-  saveVmBase,
   vmFetch,
   pkcs8Seed,
   localDateKey,
@@ -57,9 +55,6 @@ export default function App() {
   const [domainInput, setDomainInput] = useState('example.com');
   const domain = cleanDomain(domainInput);
 
-  const [vmBase, setVmBase] = useState(getVmBase);
-  const [vmInput, setVmInput] = useState(getVmBase);
-  const [heroVmStatus, setHeroVmStatus] = useState(null);
   const [footerStatus, setFooterStatus] = useState('Live checks via crt.sh and the VM engineering server · Keys generated in your browser');
 
   const [genState, setGenState] = useState(loadGenState);
@@ -90,30 +85,21 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    setHeroVmStatus(null);
-    vmFetch('/health', vmBase, 5000)
+    vmFetch('/health', 5000)
       .then((r) => {
         if (!r.ok) throw new Error(`health endpoint returned ${r.status}`);
         return r.text();
       })
       .then(() => {
         if (!active) return;
-        setHeroVmStatus(`Engineering server: /health answered live (${vmBase}) — the /verify handshake probe is available to this browser.`);
         setFooterStatus('Live checks via crt.sh and the VM engineering server (answered) · Keys generated in your browser');
       })
-      .catch((e) => {
+      .catch(() => {
         if (!active) return;
-        setHeroVmStatus(`Engineering server: /health did not answer from ${vmBase} (${e.message}) — update the VM tunnel URL below if it rotated. Certificate checks via crt.sh still run live.`);
         setFooterStatus('Live checks via crt.sh · VM engineering server did not answer from this browser · Keys generated in your browser');
       });
     return () => { active = false; };
-  }, [vmBase]);
-
-  function handleVmConnect() {
-    const saved = saveVmBase(vmInput);
-    setVmInput(saved);
-    setVmBase(saved);
-  }
+  }, []);
 
   useEffect(() => {
     if (!limitReached) return;
@@ -208,7 +194,7 @@ export default function App() {
 
     setScanStatus({ text: `Checking ${d} live — certificate from crt.sh, handshake from the VM /verify endpoint…`, cls: '' });
     setHttpsLine(`Contacting https://${d} …`);
-    setVmLine(`VM engineering server: trying its /verify endpoint at ${vmBase}/verify — reachable from this browser only while the connection to the VM (port 8082) is open.`);
+    setVmLine('VM engineering server: checking /verify endpoint…');
     setScan({
       hasRun: true,
       checkedDomain: d,
@@ -249,7 +235,7 @@ export default function App() {
         setScan((prev) => ({ ...prev, ctErr: e.message }));
       });
 
-    const vmCheck = vmFetch(`/verify?domain=${encodeURIComponent(d)}`, vmBase, 8000)
+    const vmCheck = vmFetch(`/verify?domain=${encodeURIComponent(d)}`, 15000)
       .then((r) => {
         if (!r.ok) throw new Error(`VM verify endpoint returned ${r.status}`);
         return r.text();
@@ -309,23 +295,6 @@ export default function App() {
         <div className="eyebrow">Prepare your infrastructure for the post-quantum era</div>
         <h1>Understand your domain’s<br />post-quantum readiness.</h1>
         <p>Generate standards-based PQC keys, prepare certificate deployments, and verify the algorithms your server actually negotiates. Certificate authentication and TLS key exchange are assessed separately.</p>
-        <p className="small muted" style={{ marginTop: 14 }}>
-          {heroVmStatus || <>Engineering server: checking its <code>/health</code> endpoint…</>}
-        </p>
-        <div className="domain-row" style={{ maxWidth: 560, margin: '12px auto 0' }}>
-          <div className="domain-wrap">
-            <input
-              aria-label="VM backend URL"
-              value={vmInput}
-              onChange={(e) => setVmInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleVmConnect(); } }}
-              spellCheck={false}
-              placeholder="https://xxxx.trycloudflare.com or http://127.0.0.1:8082"
-              style={{ height: 42 }}
-            />
-          </div>
-          <button className="btn secondary small" type="button" onClick={handleVmConnect}>Connect VM</button>
-        </div>
       </section>
 
       <section className="panel">
