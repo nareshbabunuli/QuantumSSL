@@ -11,6 +11,12 @@ function isAllowedTarget(raw, fallbackOrigin) {
   return false;
 }
 
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return chunks.length ? Buffer.concat(chunks) : undefined;
+}
+
 function vmProxyPlugin(defaultTarget) {
   let fallbackOrigin = '';
   try { fallbackOrigin = new URL(defaultTarget).origin; } catch {}
@@ -25,7 +31,12 @@ function vmProxyPlugin(defaultTarget) {
     }
     const upstream = target + req.url.slice('/vm-api'.length);
     try {
-      const r = await fetch(upstream, { method: req.method });
+      const fetchOpts = { method: req.method, headers: {} };
+      if (req.headers['content-type']) fetchOpts.headers['content-type'] = req.headers['content-type'];
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        fetchOpts.body = await readBody(req);
+      }
+      const r = await fetch(upstream, fetchOpts);
       res.statusCode = r.status;
       res.setHeader('content-type', r.headers.get('content-type') || 'text/plain');
       res.end(Buffer.from(await r.arrayBuffer()));

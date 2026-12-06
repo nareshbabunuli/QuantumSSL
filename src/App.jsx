@@ -1,19 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   DAILY_LIMIT,
-  OID_MLDSA65,
-  OID_MLKEM768,
   cleanDomain,
-  pem,
   downloadFile,
-  hex,
   fetchWithTimeout,
   vmFetch,
-  pkcs8Seed,
-  localDateKey,
-  loadGenState,
-  saveGenState,
-  formatCountdown,
+  formatSeconds,
   buildInstallPack,
   deriveVerification,
 } from './pqc.js';
@@ -55,13 +47,14 @@ export default function App() {
   const [domainInput, setDomainInput] = useState('example.com');
   const domain = cleanDomain(domainInput);
 
-  const [footerStatus, setFooterStatus] = useState('Live checks via crt.sh and the VM engineering server · Keys generated in your browser');
+  const [footerStatus, setFooterStatus] = useState('Live checks and OpenSSL 3.5 certificate generation via the VM engineering server');
+  const [vmOpenSsl, setVmOpenSsl] = useState('');
 
-  const [genState, setGenState] = useState(loadGenState);
-  const [countdown, setCountdown] = useState(formatCountdown);
-  const [genStatus, setGenStatus] = useState('Nothing generated yet.');
+  const [rateLimit, setRateLimit] = useState({ limit: DAILY_LIMIT, remaining: DAILY_LIMIT, resetSec: 0 });
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [genStatus, setGenStatus] = useState({ text: 'Nothing generated yet.', cls: '' });
   const [generated, setGenerated] = useState(null);
-  const [checklistDeploy, setChecklistDeploy] = useState('No keys generated yet in this session — generate a key set in the Key and certificate workflow section and this row updates.');
+  const [checklistDeploy, setChecklistDeploy] = useState('No certificate generated yet in this session — generate a PQC certificate in the Key and certificate workflow section and this row updates.');
 
   const [scanStatus, setScanStatus] = useState({ text: 'Waiting for a domain check.', cls: '' });
   const [scanProgress, setScanProgress] = useState(null);
@@ -82,107 +75,98 @@ export default function App() {
   const genOutputRef = useRef(null);
   const limitBoxRef = useRef(null);
 
-  const remaining = Math.max(0, DAILY_LIMIT - genState.count);
-  const limitReached = genState.count >= DAILY_LIMIT;
+  const remaining = Math.max(0, rateLimit.remaining);
+  const limitReached = remaining === 0;
 
   useEffect(() => {
     let active = true;
     vmFetch('/health', 5000)
       .then((r) => {
         if (!r.ok) throw new Error(`health endpoint returned ${r.status}`);
-        return r.text();
+        return r.json();
       })
-      .then(() => {
+      .then((data) => {
         if (!active) return;
-        setFooterStatus('Live checks via crt.sh and the VM engineering server (answered) · Keys generated in your browser');
+        if (data?.openssl) setVmOpenSsl(data.openssl);
+        setFooterStatus(`Live checks via crt.sh and OpenSSL 3.5 VM server (${data?.openssl || 'connected'})`);
       })
       .catch(() => {
         if (!active) return;
-        setFooterStatus('Live checks via crt.sh · VM engineering server did not answer from this browser · Keys generated in your browser');
+        setFooterStatus('Live checks via crt.sh · VM OpenSSL 3.5 server did not answer');
       });
     return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    if (!limitReached) return;
-    setCountdown(formatCountdown());
+    if (!limitReached || rateLimit.resetSec <= 0) return;
     const id = setInterval(() => {
-      const today = localDateKey(new Date());
-      setGenState((prev) => {
-        if (prev.date !== today) {
-          const reset = { date: today, count: 0 };
-          saveGenState(reset);
-          return reset;
-        }
-        return prev;
+      setRateLimit((prev) => {
+        if (prev.resetSec <= 1) return { ...prev, remaining: prev.limit, resetSec: 0 };
+        return { ...prev, resetSec: prev.resetSec - 1 };
       });
-      setCountdown(formatCountdown());
     }, 1000);
     return () => clearInterval(id);
-  }, [limitReached]);
+  }, [limitReached, rateLimit.resetSec]);
 
-  function syncTodayState() {
-    const today = localDateKey(new Date());
-    if (genState.date !== today) {
-      const reset = { date: today, count: 0 };
-      saveGenState(reset);
-      setGenState(reset);
-      return reset;
-    }
-    return genState;
-  }
-
-  function handleGenerate() {
-    const current = syncTodayState();
-    if (current.count >= DAILY_LIMIT) {
-      setGenStatus(`Daily limit reached — you have generated ${DAILY_LIMIT} key sets today. Please come again tomorrow.`);
-      limitBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  async function handleGenerate() {
+    const d = cleanDomain(domainInput);
+    const valid = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(d);
+    if (!valid) {
+      setGenStatus({ text: 'Enter a valid hostname first, for example example.com.', cls: 'bad' });
       return;
     }
 
-    setGenStatus(`Generating ML-DSA-65 and ML-KEM-768 keys for ${domain}…`);
+    setIsGenerating(true);
+    setGenStatus({ text: `Generating genuine PQC certificate and keys for ${d} with OpenSSL 3.5 on the server…`, cls: '' });
     try {
-      const dsaSeed = new Uint8Array(32);
-      crypto.getRandomValues(dsaSeed);
-      const kemSeed = new Uint8Array(64);
-      crypto.getRandomValues(kemSeed);
-      const serial = new Uint8Array(16);
-      crypto.getRandomValues(serial);
+      const r = await vmFetch('/generate', 30000, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: d }),
+      });
+      const data = await r.json().catch(() => ({}));
 
-      const dsaKey = pkcs8Seed(OID_MLDSA65, dsaSeed);
-      const kemKey = pkcs8Seed(OID_MLKEM768, kemSeed);
-      const now = new Date();
-      const exp = new Date(now.getTime() + 5475 * 24 * 3600 * 1000);
-      const nextCount = current.count + 1;
-      const updated = { date: current.date, count: nextCount };
+      if (data?.rate_limit) {
+        setRateLimit({
+          limit: data.rate_limit.limit_per_day ?? DAILY_LIMIT,
+          remaining: data.rate_limit.remaining_today ?? 0,
+          resetSec: data.rate_limit.seconds_until_reset ?? 0,
+        });
+      }
 
-      saveGenState(updated);
-      setGenState(updated);
+      if (r.status === 429) {
+        setRateLimit((prev) => ({ ...prev, remaining: 0 }));
+        setGenStatus({ text: data.error || `Daily limit reached (${DAILY_LIMIT} per day). Please come again tomorrow.`, cls: 'bad' });
+        setTimeout(() => limitBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
+        return;
+      }
 
+      if (!r.ok || !data?.files) {
+        throw new Error(data.error || `Server returned ${r.status}`);
+      }
+
+      const sigAlg = data.certificate_signing_algorithm || 'ML-DSA (FIPS 204)';
+      const kemAlg = data.tls_kem_algorithm || 'ML-KEM-768 (FIPS 203)';
       setGenerated({
-        domain,
-        privPem: pem('PRIVATE KEY', dsaKey),
-        kemPem: pem('PRIVATE KEY', kemKey),
-        serial: hex(serial, ':').toUpperCase(),
-        validity: `${now.toISOString().slice(0, 10)} to ${exp.toISOString().slice(0, 10)} (15 years)`,
-        fingerprint: '—',
-        pack: buildInstallPack(domain),
+        domain: data.domain || d,
+        sigAlg,
+        kemAlg,
+        warning: data.warning || 'Private test CA. NOT browser-trusted.',
+        verification: data.verification || {},
+        files: data.files,
+        pack: buildInstallPack(data.domain || d, sigAlg),
       });
 
-      crypto.subtle.digest('SHA-256', dsaKey).then((h) => {
-        const fp = hex(new Uint8Array(h), ':').toUpperCase();
-        setGenerated((prev) => (prev ? { ...prev, fingerprint: fp } : prev));
+      setChecklistDeploy(`OpenSSL 3.5 certificate generated for ${data.domain || d} (${sigAlg}) at ${new Date().toLocaleTimeString()} — download the leaf cert, CA cert, and keys, then deploy via a provider below.`);
+      setGenStatus({
+        text: `Generated genuine ${sigAlg} certificate + ${kemAlg} keypair for ${data.domain || d} using OpenSSL 3.5. Download now — temp files were deleted on the server.`,
+        cls: 'ok',
       });
-
-      setChecklistDeploy(`Key set generated for ${domain} at ${new Date().toLocaleTimeString()} — sign the certificate with the install pack, then deploy via a provider in the Deployment compatibility section.`);
-      setGenStatus(
-        `Generated full PQC keys for ${domain}: ML-DSA-65 certificate key + ML-KEM-768 key. Download them now — they are not stored anywhere.${
-          nextCount >= DAILY_LIMIT ? ` That was key generation ${DAILY_LIMIT} of ${DAILY_LIMIT} today — please come again tomorrow.` : ''
-        }`
-      );
       setTimeout(() => genOutputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
     } catch (e) {
-      setGenStatus(`Generation failed in this browser: ${e.message}`);
+      setGenStatus({ text: `OpenSSL server generation failed: ${e.message}`, cls: 'bad' });
+    } finally {
+      setIsGenerating(false);
     }
   }
 
@@ -294,9 +278,9 @@ export default function App() {
 
   const v = deriveVerification(scan);
   const sclientCmd = `openssl s_client -connect ${domain}:443 -groups X25519MLKEM768`;
-  const installCmd = `sudo install -m 644 ${domain}.crt /etc/ssl/${domain}.crt\nsudo install -m 600 ${domain}.mldsa65.key /etc/ssl/${domain}.mldsa65.key`;
-  const nginxCmd = `ssl_certificate     /etc/ssl/${domain}.crt;\nssl_certificate_key /etc/ssl/${domain}.mldsa65.key;\nssl_protocols TLSv1.3;\nssl_ecdh_curve MLKEM768:X25519MLKEM768;`;
-  const apacheCmd = `<VirtualHost *:443>\n  ServerName ${domain}\n  SSLEngine on\n  SSLCertificateFile /etc/ssl/${domain}.crt\n  SSLCertificateKeyFile /etc/ssl/${domain}.mldsa65.key\n  SSLProtocol -all +TLSv1.3\n  SSLOpenSSLConfCmd Groups MLKEM768:X25519MLKEM768\n</VirtualHost>`;
+  const installCmd = `sudo install -m 644 ${domain}.crt /etc/ssl/${domain}.crt\nsudo install -m 600 ${domain}.mldsa44.key /etc/ssl/${domain}.mldsa44.key`;
+  const nginxCmd = `ssl_certificate     /etc/ssl/${domain}.crt;\nssl_certificate_key /etc/ssl/${domain}.mldsa44.key;\nssl_protocols TLSv1.3;\nssl_ecdh_curve MLKEM768:X25519MLKEM768;`;
+  const apacheCmd = `<VirtualHost *:443>\n  ServerName ${domain}\n  SSLEngine on\n  SSLCertificateFile /etc/ssl/${domain}.crt\n  SSLCertificateKeyFile /etc/ssl/${domain}.mldsa44.key\n  SSLProtocol -all +TLSv1.3\n  SSLOpenSSLConfCmd Groups MLKEM768:X25519MLKEM768\n</VirtualHost>`;
 
   return (
     <div className="shell">
@@ -377,7 +361,7 @@ export default function App() {
         <div className="grid">
           <article className="tile">
             <div className="k">Certificate authentication</div>
-            <h3>ML-DSA-65</h3>
+            <h3>ML-DSA-44</h3>
             <p>Digital signature algorithm defined by NIST FIPS 204. Used to sign certificates and verify identity.</p>
             <span className="tag">Signature · FIPS 204</span><br />
             <span className={`tag${v.tiles.dsa.cls ? ` ${v.tiles.dsa.cls}` : ''}`}>{v.tiles.dsa.text}</span>
@@ -408,76 +392,106 @@ export default function App() {
 
       <section className="panel">
         <div className="section-head">
-          <div><h2>Key and certificate workflow</h2><p>Real ML-DSA-65 and ML-KEM-768 key material, generated in your browser from cryptographic randomness — never placeholder bytes. The signed certificate is then made with OpenSSL 3.5+ using the install pack.</p></div>
+          <div><h2>Key and certificate workflow</h2><p>Genuine post-quantum keys and signed private-CA certificates generated live by OpenSSL 3.5 on the server — verified with <code>openssl verify</code>, ML-DSA sign/verify, and ML-KEM round-trip before returning.</p></div>
           <span className="step">03 / GENERATION</span>
         </div>
         <div className="two">
           <div className="subpanel">
-            <h3>Generate key material</h3>
-            <p>Create valid ML-DSA-65 and ML-KEM-768 key pairs in the seed-only PKCS#8 form OpenSSL 3.5 writes. Keys are generated on this device and never leave it; download them immediately — they are not stored anywhere.</p>
-            <span className="tag">Ready — in-browser generation</span>
+            <h3>OpenSSL 3.5 key &amp; certificate generation</h3>
+            <p>Calls <code>POST /generate</code> on the OpenSSL 3.5 server to create a real ML-DSA CA, signed leaf certificate, CSR, private keys, and ML-KEM-768 keypair. Temp files are deleted immediately after response; private keys are never logged.</p>
+            <span className="tag">{vmOpenSsl ? `Ready — ${vmOpenSsl.split(' ').slice(0, 2).join(' ')}` : 'Ready — OpenSSL 3.5 server'}</span>
           </div>
           <div className="subpanel">
-            <h3>Issue or prepare a certificate</h3>
-            <p>Create a CSR and issue through a configured CA, or create a private-CA certificate for controlled environments. Public browser trust is not implied. The install pack below contains the exact OpenSSL 3.5+ commands for {domain}.</p>
-            <span className="tag">OpenSSL 3.5+ signing workflow</span>
+            <h3>Private test CA (not browser-trusted)</h3>
+            <p>Signed by an ephemeral private PQC CA for testing, Cloudflare Authenticated Origin Pulls, and controlled OpenSSL 3.5+ servers. Public browsers will reject private CAs until public CAs issue ML-DSA certificates.</p>
+            <span className="tag amber">Private test CA · Not browser-trusted</span>
           </div>
         </div>
         <div className="btnrow">
-          <button className="btn" type="button" disabled={limitReached} onClick={handleGenerate}>
-            Generate PQC keys for {domain}
+          <button className="btn" type="button" disabled={limitReached || isGenerating} onClick={handleGenerate}>
+            {isGenerating ? `Generating with OpenSSL 3.5 for ${domain}…` : `Generate PQC certificate for ${domain}`}
           </button>
         </div>
         <div className="statusline">
-          <span className="dot"></span>
-          <span>{genStatus}</span>
+          <span className={`dot${genStatus.cls ? ` ${genStatus.cls}` : ''}`}></span>
+          <span>{genStatus.text}</span>
         </div>
-        <p className="helper">{remaining} of {DAILY_LIMIT} key generations remaining today.</p>
+        <p className="helper">{remaining} of {rateLimit.limit} generations remaining today (server UTC limit).</p>
         <p className="helper">For unlimited certificates contact <a href="mailto:Nareshbabunuli@replanzo.com">Nareshbabunuli@replanzo.com</a></p>
 
         {limitReached && (
           <div ref={limitBoxRef} className="limitbox" role="status">
-            <p><strong>You've reached today's limit of {DAILY_LIMIT} key generations.</strong></p>
-            <p>Please come again tomorrow — you can generate again in:</p>
-            <div className="countdown">{countdown}</div>
+            <p><strong>You've reached today's limit of {rateLimit.limit} generations.</strong></p>
+            <p>Please come again tomorrow — resets in:</p>
+            <div className="countdown">{formatSeconds(rateLimit.resetSec)}</div>
             <p className="countdown-label" style={{ marginTop: 6 }}>Hours &nbsp;·&nbsp; Minutes &nbsp;·&nbsp; Seconds</p>
-            <p className="small" style={{ margin: '8px 0 0' }}>The limit resets at midnight.</p>
+            <p className="small" style={{ margin: '8px 0 0' }}>The limit resets at midnight UTC.</p>
             <p style={{ margin: '10px 0 0' }}>For unlimited certificates contact <a href="mailto:Nareshbabunuli@replanzo.com">Nareshbabunuli@replanzo.com</a></p>
           </div>
         )}
 
         {generated && (
           <div ref={genOutputRef}>
-            <h3 className="sub">Your full PQC keys for {generated.domain} — keys only, not a signed certificate</h3>
-            <p className="muted small">Download these now — they are not stored anywhere. Keep the private keys secret and never email them. The ML-DSA-65 key is in the seed-only PKCS#8 form OpenSSL 3.5 uses; the install pack turns it into the signed certificate.</p>
+            <h3 className="sub">OpenSSL 3.5 PQC certificate bundle for {generated.domain}</h3>
+            <p className="muted small">{generated.warning} Download immediately — temp files were deleted on the server and are not stored anywhere.</p>
             <table className="table">
               <tbody>
-                <tr><th>Classification</th><td><strong>Full PQC</strong> — no classical algorithms</td></tr>
-                <tr><th>Certificate signature algorithm</th><td>ML-DSA-65 (NIST FIPS 204) — the algorithm of the key below; it becomes the certificate's signature when you sign the certificate using the install pack</td></tr>
-                <tr><th>TLS key exchange</th><td>ML-KEM-768 (NIST FIPS 203)</td></tr>
-                <tr><th>Domain</th><td>{generated.domain} <span className="small muted">— becomes the CN / SAN of the certificate when you sign it</span></td></tr>
-                <tr><th>Key-set identifier</th><td><code>{generated.serial}</code> <span className="small muted">— a random ID generated with these keys so you can tell key sets apart. It is <strong>not</strong> a certificate serial number: no certificate exists until you sign one with OpenSSL, and that certificate gets its own serial then.</span></td></tr>
-                <tr><th>Suggested validity window</th><td>{generated.validity} <span className="small muted">— not a certificate validity period. It is the <code>-days 5475</code> window the signing command will stamp on the certificate at the moment you create it.</span></td></tr>
-                <tr><th>SHA-256 fingerprint of the ML-DSA-65 private key</th><td><code style={{ wordBreak: 'break-all' }}>{generated.fingerprint}</code> <span className="small muted">— fingerprint of the ML-DSA-65 key file below, so you can confirm the key you downloaded is this one. It is not a certificate fingerprint.</span></td></tr>
+                <tr><th>Classification</th><td><strong>Full PQC</strong> — generated and signed live by OpenSSL 3.5 (no classical algorithms)</td></tr>
+                <tr><th>Certificate signing algorithm</th><td>{generated.sigAlg}</td></tr>
+                <tr><th>Leaf signature / public key</th><td>{generated.verification.leaf_signature_algorithm || '—'} / {generated.verification.leaf_public_key_algorithm || '—'}</td></tr>
+                <tr><th>TLS key exchange</th><td>{generated.kemAlg}</td></tr>
+                <tr><th>Domain</th><td>{generated.domain}</td></tr>
+                <tr><th>OpenSSL chain verification</th><td><code>{generated.verification.openssl_verify || '—'}</code> (leaf: {generated.verification.leaf_bytes ?? '—'} B, CA: {generated.verification.ca_bytes ?? '—'} B)</td></tr>
+                <tr><th>Crypto self-tests</th><td>ML-DSA sign/verify: <strong>{generated.verification.mldsa_sign_verify_ok ? 'PASS' : 'FAIL'}</strong> · ML-KEM round-trip: <strong>{generated.verification.kem_roundtrip_ok ? 'PASS' : 'FAIL'}</strong></td></tr>
+                <tr><th>Browser trust</th><td>Private test CA — <strong>not</strong> browser-trusted</td></tr>
               </tbody>
             </table>
             <div className="two">
               <div>
-                <label className="flabel">ML-DSA-65 private key (.key) — keep secret</label>
-                <textarea value={generated.privPem} readOnly />
+                <label className="flabel">Signed leaf certificate (leaf.crt)</label>
+                <textarea value={generated.files['leaf.crt'] || ''} readOnly />
                 <div className="btnrow">
-                  <CopyButton text={generated.privPem} />
-                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.mldsa65.key`, generated.privPem)}>Download .key</button>
+                  <CopyButton text={generated.files['leaf.crt'] || ''} />
+                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.leaf.crt`, generated.files['leaf.crt'] || '')}>Download leaf.crt</button>
                 </div>
               </div>
               <div>
-                <label className="flabel">ML-KEM-768 private key (.key) — keep secret</label>
-                <textarea value={generated.kemPem} readOnly />
+                <label className="flabel">Private CA certificate (ca.crt)</label>
+                <textarea value={generated.files['ca.crt'] || ''} readOnly />
                 <div className="btnrow">
-                  <CopyButton text={generated.kemPem} />
-                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.mlkem768.key`, generated.kemPem)}>Download .key</button>
+                  <CopyButton text={generated.files['ca.crt'] || ''} />
+                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.ca.crt`, generated.files['ca.crt'] || '')}>Download ca.crt</button>
                 </div>
               </div>
+            </div>
+            <div className="two">
+              <div>
+                <label className="flabel">Leaf private key (leaf.key) — keep secret</label>
+                <textarea value={generated.files['leaf.key'] || ''} readOnly />
+                <div className="btnrow">
+                  <CopyButton text={generated.files['leaf.key'] || ''} />
+                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.leaf.key`, generated.files['leaf.key'] || '')}>Download leaf.key</button>
+                </div>
+              </div>
+              <div>
+                <label className="flabel">ML-KEM-768 private key (kem-768.key) — keep secret</label>
+                <textarea value={generated.files['kem-768.key'] || ''} readOnly />
+                <div className="btnrow">
+                  <CopyButton text={generated.files['kem-768.key'] || ''} />
+                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.kem-768.key`, generated.files['kem-768.key'] || '')}>Download kem-768.key</button>
+                </div>
+              </div>
+            </div>
+            <div className="btnrow" style={{ marginTop: 16 }}>
+              {generated.files['leaf.csr'] && (
+                <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.leaf.csr`, generated.files['leaf.csr'])}>Download leaf.csr</button>
+              )}
+              {generated.files['ca.key'] && (
+                <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.ca.key`, generated.files['ca.key'])}>Download ca.key</button>
+              )}
+              {generated.files['kem-768.pub'] && (
+                <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.kem-768.pub`, generated.files['kem-768.pub'])}>Download kem-768.pub</button>
+              )}
             </div>
             <label className="flabel">Install pack — commands &amp; config for {generated.domain}</label>
             <textarea value={generated.pack} readOnly style={{ minHeight: 190 }} />
@@ -553,9 +567,9 @@ export default function App() {
         </div>
 
         <ProviderAccordion title="Cloudflare" badge="Verify per feature">
-          <p>Cloudflare has documented specific ML-DSA origin-authentication use cases and hybrid ML-KEM key exchange. These do not mean arbitrary ML-DSA certificates can be used as public-facing edge certificates. Check the supported parameter set and exact feature before deployment. Cloudflare's own documented example uses <strong>ML-DSA-44</strong>; this toolkit generates ML-DSA-65 — check the parameter set your setup accepts before uploading.</p>
+          <p>Cloudflare has documented specific ML-DSA origin-authentication use cases and hybrid ML-KEM key exchange. These do not mean arbitrary ML-DSA certificates can be used as public-facing edge certificates. Check the supported parameter set and exact feature before deployment. Cloudflare's own documented example uses <strong>ML-DSA-44</strong>, which matches the key this toolkit generates — still verify the exact feature and parameter set your setup accepts before uploading.</p>
           <ol>
-            <li><strong>Make the signed certificate first.</strong> Generate the ML-DSA-65 key in the Key and certificate workflow section, then run the install-pack commands. You end up with <code>{domain}.crt</code> and <code>{domain}.mldsa65.key</code>.</li>
+            <li><strong>Make the signed certificate first.</strong> Generate the ML-DSA-44 key in the Key and certificate workflow section, then run the install-pack commands. You end up with <code>{domain}.crt</code> and <code>{domain}.mldsa44.key</code>.</li>
             <li><strong>Add the site to Cloudflare</strong> and make sure the DNS records for {domain} are proxied (orange cloud) so traffic passes through Cloudflare's edge.</li>
             <li><strong>Open SSL/TLS → Origin Server</strong> in the Cloudflare dashboard, go to <strong>Authenticated Origin Pulls</strong>, and upload the ML-DSA certificate and its private key.</li>
             <li><strong>Add the issuing CA</strong> (the private CA that signed your certificate) under <strong>Custom Origin Trust Store</strong>, so Cloudflare's edge trusts the ML-DSA certificate on your origin.</li>
@@ -569,7 +583,7 @@ export default function App() {
           <p>Support depends on the Nginx build and the TLS library it is linked against, plus the available algorithms and configuration directives. An OpenSSL installation on the host does not by itself prove that Nginx uses it.</p>
           <p className="code">openssl version -a<br />nginx -V</p>
           <ol>
-            <li><strong>Make the signed certificate</strong> with the install-pack commands, using the ML-DSA-65 key you generated.</li>
+            <li><strong>Make the signed certificate</strong> with the install-pack commands, using the ML-DSA-44 key you generated.</li>
             <li>
               <strong>Install the files</strong> on the server, with the key readable only by root:
               <pre className="code" style={{ marginTop: 10 }}>{installCmd}</pre>
@@ -580,14 +594,14 @@ export default function App() {
               <div className="btnrow"><CopyButton text={nginxCmd} label="Copy config" /></div>
             </li>
             <li><strong>Test and reload:</strong> <code>sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></li>
-            <li><strong>Verify the handshake</strong> with the <code>openssl s_client</code> command in the Live TLS verification section — it should negotiate X25519MLKEM768 / MLKEM768 with the ML-DSA-65 certificate.</li>
+            <li><strong>Verify the handshake</strong> with the <code>openssl s_client</code> command in the Live TLS verification section — it should negotiate X25519MLKEM768 / MLKEM768 with the ML-DSA-44 certificate.</li>
           </ol>
         </ProviderAccordion>
 
         <ProviderAccordion title="Apache HTTP Server" badge="Build-dependent">
           <p>Verify the exact Apache build, linked TLS library, provider configuration, certificate parsing, and negotiated handshake. Do not assume support from the installed OpenSSL version alone. Works when Apache's mod_ssl is built against OpenSSL 3.5 or later — check with <code>openssl version</code> (must show 3.5+) and <code>apachectl -V</code>.</p>
           <ol>
-            <li><strong>Make the signed certificate</strong> with the install-pack commands, using the ML-DSA-65 key you generated.</li>
+            <li><strong>Make the signed certificate</strong> with the install-pack commands, using the ML-DSA-44 key you generated.</li>
             <li>
               <strong>Install the files</strong> on the server, with the key readable only by root:
               <pre className="code" style={{ marginTop: 10 }}>{installCmd}</pre>
