@@ -517,12 +517,14 @@ export default function App() {
         <table className="table" style={{ marginTop: 17 }}>
           <tbody>
             <tr><th>Certificate signature</th><td>{v.rows.certSig}</td></tr>
+            <tr><th>Certificate public key</th><td>{v.rows.certPubKey}</td></tr>
             <tr><th>Certificate issuer</th><td>{v.rows.certIssuer}</td></tr>
             <tr><th>Certificate validity</th><td>{v.rows.certValidity}</td></tr>
             <tr><th>Certificate trust chain</th><td>{v.rows.certTrust}</td></tr>
             <tr><th>P-256 CA in chain</th><td>{v.rows.certP256}</td></tr>
             <tr><th>TLS version</th><td>{v.rows.tlsVersion}</td></tr>
             <tr><th>Negotiated group</th><td>{v.rows.negoGroup}</td></tr>
+            <tr><th>Hybrid ML-KEM probe</th><td>{v.rows.hybridProbe}</td></tr>
             <tr><th>Cipher suite</th><td>{v.rows.cipherSuite}</td></tr>
             <tr><th>Key exchange classification</th><td>{v.rows.kxClass}</td></tr>
             <tr><th>Overall assessment</th><td>{v.rows.overall}</td></tr>

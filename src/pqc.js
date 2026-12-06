@@ -199,7 +199,7 @@ function classifyAlg(s) {
 function classifyGroup(g) {
   if (!g) return null;
   const str = String(g);
-  if (/x25519mlkem768|secp256r1mlkem768|secp384r1mlkem|hybrid/i.test(str)) return 'Hybrid';
+  if (/x25519mlkem768|secp256r1mlkem768|secp384r1mlkem|kyber|hybrid/i.test(str)) return 'Hybrid';
   if (/ml[\s-]?kem/i.test(str)) return 'Full PQC';
   if (/x25519|secp|prime256|ffdhe|ecdh|rsa/i.test(str)) return 'Classical';
   return null;
@@ -220,12 +220,14 @@ export function deriveVerification(scan) {
       hsSourcePill: { text: 'Source: VM /verify — not run yet', cls: '' },
       rows: {
         certSig: 'Not checked',
+        certPubKey: 'Not checked',
         certIssuer: 'Not checked',
         certValidity: 'Not checked',
         certTrust: 'Not checked',
         certP256: 'Not checked',
         tlsVersion: 'Not checked',
         negoGroup: 'Not checked',
+        hybridProbe: 'Not checked',
         cipherSuite: 'Not checked',
         kxClass: 'Not checked',
         overall: 'Not checked',
@@ -241,15 +243,25 @@ export function deriveVerification(scan) {
   }
 
   const { vm, ct, ctErr, vmErr, checkedDomain, checkedAt } = scan;
-  const certSec = vm ? (findSection(vm, ['certificate', 'cert', 'tlscertificate', 'leaf']) || vm) : null;
-  const hsSec = vm ? (findSection(vm, ['keyexchange', 'handshake', 'tls', 'connection', 'negotiation']) || vm) : null;
+  const vmUnreachable = Boolean(vm && vm.reachable === false);
+  const vmUnreachReason = vmUnreachable ? (fmtVal(vm.error || vm.reason) || 'host unreachable from VM') : null;
+  const vmLive = vm && !vmUnreachable ? vm : null;
+
+  const certSec = vmLive ? (findSection(vmLive, ['certificate', 'cert', 'tlscertificate', 'leaf']) || vmLive) : null;
+  const hsSec = vmLive ? (findSection(vmLive, ['keyexchange', 'handshake', 'tls', 'connection', 'negotiation']) || vmLive) : null;
 
   const vmAlg = certSec ? fmtVal(findVal(certSec, ['publickeyalgorithm', 'keyalgorithm', 'certalgorithm', 'certificatealgorithm', 'algorithm'])) : null;
   const vmSig = certSec ? fmtVal(findVal(certSec, ['signaturealgorithm', 'signature', 'sigalg'])) : null;
   const vmIssuer = certSec ? fmtVal(findVal(certSec, ['issuer', 'issuername', 'issuercn'])) : null;
   const vmExpiry = certSec ? fmtDate(findVal(certSec, ['expires', 'expiry', 'notafter', 'validto', 'expiresat', 'validuntil'])) : null;
+  const verifyCode = vmLive ? fmtVal(findVal(vmLive, ['verifyreturncode', 'verifyresult'])) : null;
+  const chainArr = certSec && Array.isArray(certSec.chain) ? certSec.chain : null;
+  const chainSummary = chainArr && chainArr.length
+    ? chainArr.map((c) => `${c.role ? `${c.role}: ` : ''}${c.subject || c.issuer || 'unknown'}`).join(' → ')
+    : null;
+
   let vmCertClass = normClass(certSec ? findVal(certSec, ['classification', 'pqcclassification', 'pqcstatus', 'class']) : undefined);
-  if (!vmCertClass && vm) vmCertClass = normClass(findVal(vm, ['certificateclassification', 'certclassification']));
+  if (!vmCertClass && vmLive) vmCertClass = normClass(findVal(vmLive, ['certificateclassification', 'certclassification']));
   let certClass = vmCertClass || classifyAlg(vmSig) || classifyAlg(vmAlg);
   if (!certClass && ct) certClass = 'Classical';
 
@@ -258,13 +270,27 @@ export function deriveVerification(scan) {
     certSig = `${vmSig || vmAlg} — from the VM verify endpoint (live)`;
   } else if (ct) {
     certSig = 'Not published by crt.sh (it logs the certificate, not its signature algorithm). No public CA issues ML-DSA certificates yet, so a publicly logged certificate is classical (RSA/ECC). The VM verify endpoint reports the exact algorithm when it answers.';
+  } else if (vmUnreachable) {
+    certSig = `Unreachable — ${vmUnreachReason} (VM /verify)`;
   } else if (ctErr) {
     certSig = `Did not answer — crt.sh: ${ctErr}. The VM verify endpoint did not supply a signature algorithm either.`;
+  }
+
+  let certPubKey = 'Checking…';
+  if (vmAlg) {
+    certPubKey = `${vmAlg} — from the VM verify endpoint (live)`;
+  } else if (vmUnreachable) {
+    certPubKey = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+  } else if (ct) {
+    certPubKey = 'Not published by crt.sh — the VM verify endpoint reports this when it answers.';
+  } else if (ctErr || vmErr) {
+    certPubKey = 'Did not answer — neither crt.sh nor the VM verify endpoint reported the public key algorithm.';
   }
 
   let certIssuer = 'Checking…';
   if (ct && ct.issuer_name) certIssuer = `${ct.issuer_name} — from crt.sh (live)`;
   else if (vmIssuer) certIssuer = `${vmIssuer} — from the VM verify endpoint (live)`;
+  else if (vmUnreachable) certIssuer = `Unreachable — ${vmUnreachReason} (VM /verify)`;
   else if (ctErr) certIssuer = `Did not answer — crt.sh: ${ctErr}`;
 
   let certValidity = 'Checking…';
@@ -273,23 +299,28 @@ export function deriveVerification(scan) {
     const days = Math.round((new Date(ct.not_after) - Date.now()) / 86400000);
     const daysTxt = isNaN(days) ? '' : ` (${days >= 0 ? `${days} days left` : `expired ${Math.abs(days)} days ago`})`;
     certValidity = `Valid from ${fmtDate(ct.not_before) || '—'} to ${fmtDate(ct.not_after) || '—'}${daysTxt} — from crt.sh (live)`;
-    certTrust = `Publicly trusted — issued by ${ct.issuer_name || 'a public CA'} and logged in Certificate Transparency (crt.sh, live). Classical trust chain: no public CA issues ML-DSA certificates yet.`;
-  } else if (vmExpiry) {
-    certValidity = `Expires ${vmExpiry} — from the VM verify endpoint (live)`;
-    certTrust = `Not confirmed from crt.sh${ctErr ? ` (${ctErr})` : ''} — chain detail from the VM verify endpoint only.`;
+    certTrust = `Publicly trusted — issued by ${ct.issuer_name || 'a public CA'} and logged in Certificate Transparency (crt.sh, live). Classical trust chain: no public CA issues ML-DSA certificates yet.${verifyCode || chainSummary ? ` VM chain check: ${verifyCode || 'checked'}${chainSummary ? ` (${chainSummary})` : ''}.` : ''}`;
+  } else if (vmLive && (vmExpiry || verifyCode || chainSummary)) {
+    certValidity = vmExpiry ? `Expires ${vmExpiry} — from the VM verify endpoint (live)` : 'Not reported by the VM verify endpoint';
+    certTrust = `Verified by VM (${verifyCode || 'checked'})${chainSummary ? ` — ${chainSummary}` : ''}. crt.sh ${ctErr ? `did not answer (${ctErr})` : 'checking…'}.`;
+  } else if (vmUnreachable) {
+    certValidity = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    certTrust = `Unreachable — ${vmUnreachReason} (VM /verify)`;
   } else if (ctErr) {
     certValidity = `Did not answer — crt.sh: ${ctErr}`;
     certTrust = `Did not answer — crt.sh: ${ctErr}`;
   }
 
   let p256 = null;
-  if (vm) {
+  if (vmLive) {
     const p256v = findVal(certSec, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256'])
-      ?? findVal(vm, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256']);
-    const p256Note = fmtVal(findVal(vm, ['chromep256note', 'p256note']));
+      ?? findVal(vmLive, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256']);
+    const p256Note = fmtVal(findVal(vmLive, ['chromep256note', 'p256note']));
     if (p256v !== undefined) p256 = `${fmtVal(p256v)}${p256Note ? ` — ${p256Note}` : ''} — from the VM verify endpoint (live)`;
-    else if (/p-?256|prime256v1/i.test(JSON.stringify(vm))) p256 = 'Yes — P-256 appears in the chain data returned by the VM verify endpoint';
+    else if (/p-?256|prime256v1/i.test(JSON.stringify(vmLive))) p256 = 'Yes — P-256 appears in the chain data returned by the VM verify endpoint';
     else p256 = 'No P-256 found in the data returned by the VM verify endpoint';
+  } else if (vmUnreachable) {
+    p256 = `Unreachable — ${vmUnreachReason} (VM /verify)`;
   }
   const certP256 = p256 || (ct || ctErr || vmErr
     ? 'Not checked live — crt.sh does not publish the CA chain curves. The VM verify endpoint reports this when it answers; otherwise use the SSL Labs link below.'
@@ -300,39 +331,59 @@ export function deriveVerification(scan) {
     cls: ct ? 'ok' : (ctErr ? 'bad' : ''),
   };
 
-  const vmTls = vm ? fmtVal(findVal(hsSec, ['tlsversion', 'protocol', 'version', 'tls']) ?? findVal(vm, ['tlsversion', 'protocol', 'tls'])) : null;
+  const vmTls = vmLive ? fmtVal(findVal(hsSec, ['tlsversion', 'protocol', 'version', 'tls']) ?? findVal(vmLive, ['tlsversion', 'protocol', 'tls'])) : null;
   const vmGroup = hsSec ? fmtVal(findVal(hsSec, ['negotiatedgroup', 'group', 'namedgroup', 'keyexchange', 'groups', 'curves'])) : null;
-  const vmCipher = vm ? fmtVal(findVal(hsSec, ['cipher', 'ciphersuite', 'ciphersuitename']) ?? findVal(vm, ['cipher', 'ciphersuite', 'ciphersuitename'])) : null;
-  const hsClass = normClass(hsSec !== vm ? findVal(hsSec, ['classification', 'pqcclassification', 'pqcstatus', 'class']) : undefined) || classifyGroup(vmGroup);
+  const vmCipher = vmLive ? fmtVal(findVal(hsSec, ['cipher', 'ciphersuite', 'ciphersuitename']) ?? findVal(vmLive, ['cipher', 'ciphersuite', 'ciphersuitename'])) : null;
+  const hybridSup = hsSec ? findVal(hsSec, ['hybridmlkemsupported', 'hybridsupported']) : undefined;
+  const hybridGrp = hsSec ? fmtVal(findVal(hsSec, ['hybridprobegroup', 'probegroup'])) : null;
+  const hsClass = normClass(hsSec && hsSec !== vmLive ? findVal(hsSec, ['classification', 'pqcclassification', 'pqcstatus', 'class']) : undefined) || classifyGroup(vmGroup);
 
   let tlsVersion = 'Checking…';
   let negoGroup = 'Checking…';
+  let hybridProbe = 'Checking…';
   let cipherSuite = 'Checking…';
   let kxClass = 'Checking…';
   let hsSourcePill = { text: 'Source: VM /verify — checking…', cls: '' };
 
-  if (vm) {
+  if (vmLive) {
     tlsVersion = vmTls ? `${vmTls} — from the VM verify endpoint (live)` : 'Not reported by the VM verify endpoint';
     negoGroup = vmGroup ? `${vmGroup} — from the VM verify endpoint (live)` : 'Not reported by the VM verify endpoint';
+    if (hybridSup !== undefined) {
+      hybridProbe = `${fmtVal(hybridSup)}${hybridGrp ? ` (${hybridGrp})` : ''} — from the VM verify endpoint (live)`;
+    } else if (vmGroup && classifyGroup(vmGroup) === 'Hybrid') {
+      hybridProbe = `Yes (${vmGroup}) — from the VM verify endpoint (live)`;
+    } else {
+      hybridProbe = 'Not reported by the VM verify endpoint';
+    }
     cipherSuite = vmCipher ? `${vmCipher} — from the VM verify endpoint (live)` : 'Not reported by the VM verify endpoint';
     kxClass = hsClass ? `${hsClass} — from the VM verify endpoint (live)` : 'Not determined by the VM verify endpoint';
     hsSourcePill = { text: 'Source: VM /verify — answered live', cls: 'ok' };
+  } else if (vmUnreachable) {
+    tlsVersion = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    negoGroup = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    hybridProbe = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    cipherSuite = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    kxClass = `Unreachable — ${vmUnreachReason} (VM /verify)`;
+    hsSourcePill = { text: 'Source: VM /verify — host unreachable', cls: 'bad' };
   } else if (vmErr) {
     tlsVersion = `Did not answer — the VM /verify endpoint did not respond from this browser (${vmErr}). A browser cannot read this itself.`;
     negoGroup = 'Did not answer — the VM /verify endpoint did not respond from this browser. A browser cannot read this itself.';
+    hybridProbe = 'Did not answer — the VM /verify endpoint did not respond from this browser.';
     cipherSuite = 'Did not answer — the VM /verify endpoint did not respond from this browser. A browser cannot read this itself.';
     kxClass = 'Not checked live — use the SSL Labs link or the openssl s_client command below.';
     hsSourcePill = { text: 'Source: VM /verify — did not answer', cls: 'bad' };
   }
 
   let overall = 'Checking…';
-  if (certClass && vm && hsClass) {
+  if (certClass && vmLive && hsClass) {
     const ov = (certClass === 'Full PQC' && hsClass === 'Full PQC')
       ? 'Full PQC'
       : ((certClass === 'Classical' && hsClass === 'Classical') ? 'Classical' : 'Hybrid');
     overall = `${ov} — certificate: ${certClass}, handshake: ${hsClass}. Full PQC needs both to be post-quantum.`;
   } else if (certClass) {
     overall = `Certificate is ${certClass}; the handshake was not checked live, so the overall classification is not claimed. Run the VM verify endpoint, the SSL Labs link or the openssl command below for the handshake half.`;
+  } else if (vmUnreachable) {
+    overall = `Unreachable — VM /verify could not connect to ${checkedDomain} (${vmUnreachReason}).`;
   } else if (ctErr && vmErr) {
     overall = `Not determined — neither live source answered (crt.sh: ${ctErr}; VM /verify: ${vmErr}). Nothing has been filled in by guesswork.`;
   }
@@ -344,18 +395,22 @@ export function deriveVerification(scan) {
     dsaTile = { text: `Live: ${checkedDomain}’s certificate uses SLH-DSA, not ML-DSA-65 (VM /verify)`, cls: 'amber' };
   } else if (certClass) {
     dsaTile = { text: `Live: ${checkedDomain}’s certificate does not use ML-DSA-65 — it is ${certClass.toLowerCase()}`, cls: 'amber' };
+  } else if (vmUnreachable) {
+    dsaTile = { text: `Unreachable — VM /verify could not connect to ${checkedDomain}`, cls: 'red' };
   } else if (ctErr && vmErr) {
     dsaTile = { text: 'Did not answer — neither crt.sh nor the VM /verify endpoint responded', cls: 'red' };
   }
 
   let kemTile = { text: `Checking ${checkedDomain}…`, cls: 'grey' };
-  if (vmGroup && /mlkem/i.test(vmGroup.replace(/[\s-]/g, ''))) {
+  if (vmGroup && /mlkem|kyber/i.test(vmGroup.replace(/[\s-]/g, ''))) {
     kemTile = {
       text: `Live: ${checkedDomain} negotiates ${vmGroup} — ML-KEM-768 is in the key exchange (${hsClass || 'checked'}, VM /verify)`,
       cls: hsClass === 'Full PQC' ? '' : 'amber',
     };
   } else if (vmGroup) {
     kemTile = { text: `Live: ${checkedDomain} negotiates ${vmGroup} — no ML-KEM (VM /verify)`, cls: 'amber' };
+  } else if (vmUnreachable) {
+    kemTile = { text: `Unreachable — VM /verify could not connect to ${checkedDomain}`, cls: 'red' };
   } else if (vmErr) {
     kemTile = { text: 'Did not answer — the VM /verify endpoint did not respond, and a browser cannot read the negotiated group', cls: 'red' };
   }
@@ -365,21 +420,23 @@ export function deriveVerification(scan) {
     slhTile = { text: `Live: ${checkedDomain}’s certificate uses SLH-DSA (VM /verify)`, cls: '' };
   } else if (certClass || vmSig) {
     slhTile = { text: `Live: ${checkedDomain}’s certificate does not use SLH-DSA`, cls: 'amber' };
+  } else if (vmUnreachable) {
+    slhTile = { text: `Unreachable — VM /verify could not connect to ${checkedDomain}`, cls: 'red' };
   } else if (ctErr && vmErr) {
     slhTile = { text: 'Did not answer — neither live source responded', cls: 'red' };
   }
 
   let checklistInspect = 'No live check run yet — run “Check domain” above and this row records what the sources actually reported.';
   let checklistRetest = 'Not re-tested yet.';
-  if (ct || vm) {
-    checklistInspect = `Last live check of ${checkedDomain} at ${checkedAt}: certificate ${certClass ? certClass.toLowerCase() : 'not determined'}${ct ? ' (crt.sh)' : ''}, handshake ${vm ? `${hsClass ? hsClass.toLowerCase() : 'answered, classification not reported'} (VM /verify)` : 'not checked live — VM /verify did not answer'}. Full detail in the Live TLS verification section.`;
+  if (ct || vmLive) {
+    checklistInspect = `Last live check of ${checkedDomain} at ${checkedAt}: certificate ${certClass ? certClass.toLowerCase() : 'not determined'}${ct ? ' (crt.sh)' : ''}, handshake ${vmLive ? `${hsClass ? hsClass.toLowerCase() : 'answered, classification not reported'} (VM /verify)` : 'not checked live — VM /verify did not answer'}. Full detail in the Live TLS verification section.`;
     checklistRetest = `Re-tested at ${checkedAt} — certificate and handshake reported separately in the Live TLS verification section.`;
   }
 
   return {
     certSourcePill,
     hsSourcePill,
-    rows: { certSig, certIssuer, certValidity, certTrust, certP256, tlsVersion, negoGroup, cipherSuite, kxClass, overall },
+    rows: { certSig, certPubKey, certIssuer, certValidity, certTrust, certP256, tlsVersion, negoGroup, hybridProbe, cipherSuite, kxClass, overall },
     tiles: { dsa: dsaTile, kem: kemTile, slh: slhTile },
     checklistInspect,
     checklistRetest,
