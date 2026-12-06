@@ -64,6 +64,8 @@ export default function App() {
   const [checklistDeploy, setChecklistDeploy] = useState('No keys generated yet in this session — generate a key set in the Key and certificate workflow section and this row updates.');
 
   const [scanStatus, setScanStatus] = useState({ text: 'Waiting for a domain check.', cls: '' });
+  const [scanProgress, setScanProgress] = useState(null);
+  const [isScanning, setIsScanning] = useState(false);
   const [httpsLine, setHttpsLine] = useState('');
   const [vmLine, setVmLine] = useState('');
   const [scan, setScan] = useState({
@@ -192,6 +194,8 @@ export default function App() {
       return;
     }
 
+    setIsScanning(true);
+    setScanProgress(10);
     setScanStatus({ text: `Checking ${d} live — certificate from crt.sh, handshake from the VM /verify endpoint…`, cls: '' });
     setHttpsLine(`Contacting https://${d} …`);
     setVmLine('VM engineering server: checking /verify endpoint…');
@@ -206,6 +210,11 @@ export default function App() {
     });
 
     const live = { ct: null, vm: null };
+    let doneCount = 0;
+    const stepDone = () => {
+      doneCount += 1;
+      setScanProgress(Math.min(100, Math.round(10 + (doneCount / 3) * 90)));
+    };
     const t0 = Date.now();
 
     const httpsCheck = fetchWithTimeout(`https://${d}`, { mode: 'no-cors', cache: 'no-store' }, 12000)
@@ -215,7 +224,8 @@ export default function App() {
       })
       .catch(() => {
         setHttpsLine(`HTTPS endpoint: this browser could not complete a request to https://${d}. The certificate record below is from the public transparency logs.`);
-      });
+      })
+      .finally(stepDone);
 
     const ctCheck = fetchWithTimeout(`https://crt.sh/?q=${encodeURIComponent(d)}&output=json`, {}, 15000)
       .then((r) => {
@@ -233,7 +243,8 @@ export default function App() {
       })
       .catch((e) => {
         setScan((prev) => ({ ...prev, ctErr: e.message }));
-      });
+      })
+      .finally(stepDone);
 
     const vmCheck = vmFetch(`/verify?domain=${encodeURIComponent(d)}`, 15000)
       .then((r) => {
@@ -263,13 +274,16 @@ export default function App() {
       .catch((e) => {
         setVmLine(`VM engineering server: /verify did not answer from this browser (${e.message}) — it is only reachable while the connection to the VM (port 8082) is open. Handshake fields below are therefore labelled as not checked live; use the SSL Labs link or the openssl command under the table.`);
         setScan((prev) => ({ ...prev, vmErr: e.message }));
-      });
+      })
+      .finally(stepDone);
 
     Promise.all([httpsCheck, ctCheck, vmCheck]).then(() => {
       const parts = [
         live.ct ? 'certificate from crt.sh' : 'crt.sh did not answer',
         live.vm ? 'handshake from VM /verify' : 'VM /verify did not answer',
       ];
+      setScanProgress(100);
+      setIsScanning(false);
       setScanStatus({
         text: `Check finished for ${d}: ${parts.join(' · ')}. Full results in the Live TLS verification section.`,
         cls: live.ct || live.vm ? 'ok' : 'bad',
@@ -316,7 +330,9 @@ export default function App() {
               placeholder="yourdomain.com"
             />
           </div>
-          <button className="btn" type="button" onClick={runCheck}>Check domain</button>
+          <button className="btn" type="button" disabled={isScanning} onClick={runCheck}>
+            {isScanning ? 'Checking…' : 'Check domain'}
+          </button>
         </div>
         <p className="helper">Enter a hostname only, without a URL path. The live certificate and TLS handshake are checked by real sources, described below.</p>
         <div className="notice">
@@ -330,6 +346,27 @@ export default function App() {
           <span className={`dot${scanStatus.cls ? ` ${scanStatus.cls}` : ''}`}></span>
           <span>{scanStatus.text}</span>
         </div>
+        {scanProgress !== null && (
+          <div className="progress-wrap">
+            <div className="progress-meta">
+              <span>{isScanning ? 'Running live checks…' : 'Scan complete'}</span>
+              <span>{scanProgress}%</span>
+            </div>
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-valuenow={scanProgress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Domain scan progress"
+            >
+              <div
+                className={`progress-fill${scanStatus.cls === 'bad' && !isScanning ? ' bad' : ''}`}
+                style={{ width: `${scanProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="panel">
