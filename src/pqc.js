@@ -185,7 +185,9 @@ function fmtVal(v) {
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
   return String(v);
 }
-function fmtDate(s) { return s ? String(s).replace('T', ' ').replace(/\..*$/, '') : null; }
+function fmtDate(s) {
+  return s ? String(s).replace(/(\d{4}-\d{2}-\d{2})T/, '$1 ').replace(/\.\d+Z?$/, '') : null;
+}
 function classifyAlg(s) {
   if (!s) return null;
   const str = String(s);
@@ -205,7 +207,7 @@ function classifyGroup(g) {
 function normClass(v) {
   const s = fmtVal(v);
   if (!s) return null;
-  if (/full/i.test(s)) return 'Full PQC';
+  if (/full|pure/i.test(s)) return 'Full PQC';
   if (/hybrid/i.test(s)) return 'Hybrid';
   if (/classical/i.test(s)) return 'Classical';
   return s;
@@ -240,7 +242,7 @@ export function deriveVerification(scan) {
 
   const { vm, ct, ctErr, vmErr, checkedDomain, checkedAt } = scan;
   const certSec = vm ? (findSection(vm, ['certificate', 'cert', 'tlscertificate', 'leaf']) || vm) : null;
-  const hsSec = vm ? (findSection(vm, ['handshake', 'tls', 'connection', 'negotiation']) || vm) : null;
+  const hsSec = vm ? (findSection(vm, ['keyexchange', 'handshake', 'tls', 'connection', 'negotiation']) || vm) : null;
 
   const vmAlg = certSec ? fmtVal(findVal(certSec, ['publickeyalgorithm', 'keyalgorithm', 'certalgorithm', 'certificatealgorithm', 'algorithm'])) : null;
   const vmSig = certSec ? fmtVal(findVal(certSec, ['signaturealgorithm', 'signature', 'sigalg'])) : null;
@@ -282,8 +284,10 @@ export function deriveVerification(scan) {
 
   let p256 = null;
   if (vm) {
-    const p256v = findVal(certSec, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256']);
-    if (p256v !== undefined) p256 = `${fmtVal(p256v)} — from the VM verify endpoint (live)`;
+    const p256v = findVal(certSec, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256'])
+      ?? findVal(vm, ['p256cainchain', 'p256inchain', 'hasp256ca', 'p256ca', 'p256chain', 'p256']);
+    const p256Note = fmtVal(findVal(vm, ['chromep256note', 'p256note']));
+    if (p256v !== undefined) p256 = `${fmtVal(p256v)}${p256Note ? ` — ${p256Note}` : ''} — from the VM verify endpoint (live)`;
     else if (/p-?256|prime256v1/i.test(JSON.stringify(vm))) p256 = 'Yes — P-256 appears in the chain data returned by the VM verify endpoint';
     else p256 = 'No P-256 found in the data returned by the VM verify endpoint';
   }
@@ -296,10 +300,10 @@ export function deriveVerification(scan) {
     cls: ct ? 'ok' : (ctErr ? 'bad' : ''),
   };
 
-  const vmTls = hsSec ? fmtVal(findVal(hsSec, ['tlsversion', 'protocol', 'version', 'tls'])) : null;
+  const vmTls = vm ? fmtVal(findVal(hsSec, ['tlsversion', 'protocol', 'version', 'tls']) ?? findVal(vm, ['tlsversion', 'protocol', 'tls'])) : null;
   const vmGroup = hsSec ? fmtVal(findVal(hsSec, ['negotiatedgroup', 'group', 'namedgroup', 'keyexchange', 'groups', 'curves'])) : null;
-  const vmCipher = hsSec ? fmtVal(findVal(hsSec, ['cipher', 'ciphersuite', 'ciphersuitename'])) : null;
-  const hsClass = normClass(hsSec ? findVal(hsSec, ['classification', 'pqcclassification', 'pqcstatus', 'class']) : undefined) || classifyGroup(vmGroup);
+  const vmCipher = vm ? fmtVal(findVal(hsSec, ['cipher', 'ciphersuite', 'ciphersuitename']) ?? findVal(vm, ['cipher', 'ciphersuite', 'ciphersuitename'])) : null;
+  const hsClass = normClass(hsSec !== vm ? findVal(hsSec, ['classification', 'pqcclassification', 'pqcstatus', 'class']) : undefined) || classifyGroup(vmGroup);
 
   let tlsVersion = 'Checking…';
   let negoGroup = 'Checking…';
