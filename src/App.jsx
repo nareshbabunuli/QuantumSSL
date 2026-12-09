@@ -392,13 +392,13 @@ export default function App() {
 
       <section className="panel">
         <div className="section-head">
-          <div><h2>Key and certificate workflow</h2><p>Genuine post-quantum keys and signed private-CA certificates generated live by OpenSSL 3.5 on the server — verified with <code>openssl verify</code>, ML-DSA sign/verify, and ML-KEM round-trip before returning.</p></div>
+          <div><h2>Key and certificate workflow</h2><p>What this generates, and nothing else: one <strong>ML-DSA-44</strong> leaf certificate + leaf private key, signed by a private test CA, plus one <strong>ML-KEM-768 keypair</strong> for the TLS handshake. There is <strong>no ML-KEM certificate</strong> — ML-KEM never signs a certificate, it only agrees the TLS session key. Download the files below and use them in Nginx with the command shown after generation.</p></div>
           <span className="step">03 / GENERATION</span>
         </div>
         <div className="two">
           <div className="subpanel">
             <h3>OpenSSL 3.5 key &amp; certificate generation</h3>
-            <p>Calls <code>POST /generate</code> on the OpenSSL 3.5 server to create a real ML-DSA CA, signed leaf certificate, CSR, private keys, and ML-KEM-768 keypair. Temp files are deleted immediately after response; private keys are never logged.</p>
+            <p>Calls <code>POST /generate</code> on the OpenSSL 3.5 server to create a real ML-DSA-44 CA, a signed ML-DSA-44 leaf certificate, CSR, private keys, and an ML-KEM-768 keypair (keys only, no ML-KEM certificate). Temp files are deleted immediately after response; private keys are never logged. Download the files, then convert your Nginx config with the command in the generated bundle.</p>
             <span className="tag">{vmOpenSsl ? `Ready — ${vmOpenSsl.split(' ').slice(0, 2).join(' ')}` : 'Ready — OpenSSL 3.5 server'}</span>
           </div>
           <div className="subpanel">
@@ -474,7 +474,7 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <label className="flabel">ML-KEM-768 private key (kem-768.key) — keep secret</label>
+                <label className="flabel">ML-KEM-768 private key (kem-768.key) — a key for the handshake, NOT a certificate — keep secret</label>
                 <textarea value={generated.files['kem-768.key'] || ''} readOnly />
                 <div className="btnrow">
                   <CopyButton text={generated.files['kem-768.key'] || ''} />
