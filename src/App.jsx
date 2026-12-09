@@ -448,7 +448,7 @@ export default function App() {
             </table>
             <div className="two">
               <div>
-                <label className="flabel">Signed leaf certificate (leaf.crt)</label>
+                <label className="flabel">Signed leaf certificate (leaf.crt) — ML-DSA-44 certificate</label>
                 <textarea value={generated.files['leaf.crt'] || ''} readOnly />
                 <div className="btnrow">
                   <CopyButton text={generated.files['leaf.crt'] || ''} />
@@ -456,7 +456,7 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <label className="flabel">Private CA certificate (ca.crt)</label>
+                <label className="flabel">Private CA certificate (ca.crt) — ML-DSA-44 CA certificate</label>
                 <textarea value={generated.files['ca.crt'] || ''} readOnly />
                 <div className="btnrow">
                   <CopyButton text={generated.files['ca.crt'] || ''} />
@@ -466,7 +466,7 @@ export default function App() {
             </div>
             <div className="two">
               <div>
-                <label className="flabel">Leaf private key (leaf.key) — keep secret</label>
+                <label className="flabel">Leaf private key (leaf.key) — ML-DSA-44 private key — keep secret</label>
                 <textarea value={generated.files['leaf.key'] || ''} readOnly />
                 <div className="btnrow">
                   <CopyButton text={generated.files['leaf.key'] || ''} />
