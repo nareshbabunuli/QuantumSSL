@@ -279,7 +279,7 @@ export default function App() {
   const v = deriveVerification(scan);
   const sclientCmd = `openssl s_client -connect ${domain}:443 -groups X25519MLKEM768`;
   const installCmd = `sudo install -m 644 ${domain}.crt /etc/ssl/${domain}.crt\nsudo install -m 600 ${domain}.mldsa44.key /etc/ssl/${domain}.mldsa44.key`;
-  const nginxCmd = `ssl_certificate     /etc/ssl/${domain}.crt;\nssl_certificate_key /etc/ssl/${domain}.mldsa44.key;\nssl_protocols TLSv1.3;\nssl_ecdh_curve MLKEM768:X25519MLKEM768;`;
+  const nginxCmd = `ssl_certificate     /etc/ssl/${domain}.crt;\nssl_certificate_key /etc/ssl/${domain}.mldsa44.key;\nssl_protocols TLSv1.3;\nssl_conf_command Groups X25519MLKEM768:X25519:secp384r1;\nssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256;\nssl_conf_command SignatureAlgorithms ML-DSA-44:ECDSA+SHA384:RSA-PSS+SHA384:RSA+SHA384;`;
   const apacheCmd = `<VirtualHost *:443>\n  ServerName ${domain}\n  SSLEngine on\n  SSLCertificateFile /etc/ssl/${domain}.crt\n  SSLCertificateKeyFile /etc/ssl/${domain}.mldsa44.key\n  SSLProtocol -all +TLSv1.3\n  SSLOpenSSLConfCmd Groups MLKEM768:X25519MLKEM768\n</VirtualHost>`;
 
   return (
@@ -392,7 +392,7 @@ export default function App() {
 
       <section className="panel">
         <div className="section-head">
-          <div><h2>Key and certificate workflow</h2><p>What this generates, and nothing else: one <strong>ML-DSA-44</strong> leaf certificate + leaf private key, signed by a private test CA, plus one <strong>ML-KEM-768 keypair</strong> for the TLS handshake. There is <strong>no ML-KEM certificate</strong> — ML-KEM never signs a certificate, it only agrees the TLS session key. Download the files below and use them in Nginx with the command shown after generation.</p></div>
+          <div><h2>Key and certificate workflow</h2><p>What this generates, and nothing else: one <strong>ML-DSA-44</strong> leaf certificate + leaf private key, signed by a private test CA, The ML-KEM-768 handshake is checked on the server with a round-trip self-test — there is no ML-KEM file to download and nothing to install for it. There is <strong>no ML-KEM certificate</strong> — ML-KEM never signs a certificate, it only agrees the TLS session key, and OpenSSL negotiates it automatically. Download the files below and use them in Nginx with the command shown after generation.</p></div>
           <span className="step">03 / GENERATION</span>
         </div>
         <div className="two">
@@ -473,14 +473,6 @@ export default function App() {
                   <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.leaf.key`, generated.files['leaf.key'] || '')}>Download leaf.key</button>
                 </div>
               </div>
-              <div>
-                <label className="flabel">ML-KEM-768 private key (kem-768.key) — a key for the handshake, NOT a certificate — keep secret</label>
-                <textarea value={generated.files['kem-768.key'] || ''} readOnly />
-                <div className="btnrow">
-                  <CopyButton text={generated.files['kem-768.key'] || ''} />
-                  <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.kem-768.key`, generated.files['kem-768.key'] || '')}>Download kem-768.key</button>
-                </div>
-              </div>
             </div>
             <div className="btnrow" style={{ marginTop: 16 }}>
               {generated.files['leaf.csr'] && (
@@ -488,9 +480,6 @@ export default function App() {
               )}
               {generated.files['ca.key'] && (
                 <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.ca.key`, generated.files['ca.key'])}>Download ca.key</button>
-              )}
-              {generated.files['kem-768.pub'] && (
-                <button type="button" className="btn secondary small" onClick={() => downloadFile(`${generated.domain}.kem-768.pub`, generated.files['kem-768.pub'])}>Download kem-768.pub</button>
               )}
             </div>
             <label className="flabel">Install pack — commands &amp; config for {generated.domain}</label>
